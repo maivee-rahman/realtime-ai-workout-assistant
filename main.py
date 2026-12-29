@@ -16,7 +16,8 @@ from groq import Groq
 from services.coaching.llm import LLMCoach
 from services.coaching.tts import TextToSpeech
 from services.coaching.voice_pipeline import VoicePipeline, autoplay_audio
-
+from dotenv import load_dotenv
+from pathlib import Path
   
 def main():
     st.set_page_config(
@@ -36,35 +37,84 @@ def main():
 
     initial_session_defaults()
 
-    if "voice_pipeline" not in st.session_state:
-        try:
-            api_key = os.environ.get("GROQ_API_KEY", "")
+    # Load environment variables
+    env_path = Path(__file__).resolve().parent / ".env"
+    load_dotenv(dotenv_path=env_path)
 
-            if not api_key and hasattr(st, "secrets") and "GROQ_API_KEY" in st.secrets:
-                api_key = st.secrets["GROQ_API_KEY"]
-            
-            groq_client = Groq(api_key=api_key)
+    # Initialize AI Coach
+    if st.session_state.get("voice_pipeline") is None:
+        try:
+            api_key = os.getenv("GROQ_API_KEY")
+
+            if not api_key:
+                raise ValueError("GROQ_API_KEY not found in .env")
+
+            groq_client = Groq(api_key=api_key.strip())
+
             llm_coach = LLMCoach(groq_client)
             tts = TextToSpeech()
-            st.session_state.voice_pipeline = VoicePipeline(llm_coach, tts)
+
+            st.session_state.voice_pipeline = VoicePipeline(
+                llm_coach, tts
+            )
+
         except Exception as e:
             st.session_state.voice_pipeline = None
+            st.error(f"AI initialization failed: {type(e).__name__}")
+            print("AI initialization error:", type(e).__name__)
 
-    workout_started = st.session_state.get("workout_started", False)
-    
+    pipeline = st.session_state.get("voice_pipeline")
+
+    workout_started = st.session_state.get(
+        "workout_started", False
+    )
+
     with st.sidebar:
         st.title("🏋️‍♂️ Apna AI Coach")
 
+        if pipeline is not None:
+            st.success("AI Coach Ready")
+        else:
+            st.error("AI Coach Disconnected")
+
+        if st.button("Test AI Coach", key="test_ai_coach"):
+
+            if pipeline is None:
+                st.error("Voice pipeline is not initialized")
+
+            else:
+                try:
+                    with st.spinner("Generating feedback..."):
+                        text = pipeline.llm.give_feedback(
+                            event="workout_started",
+                            issue=None
+                        )
+
+                    st.success(text)
+
+                    with st.spinner("Generating voice..."):
+                        audio = pipeline.tts.speak(text)
+
+                    if audio:
+                        st.audio(audio, format="audio/mpeg")
+                    else:
+                        st.warning("Audio generation failed")
+
+                except Exception as e:
+                    st.error(f"AI Test failed: {type(e).__name__}")
+                    print("AI Test Error:", type(e).__name__)
+
         if st.session_state.username:
-            st.caption(f"👤 Login as {st.session_state.username}")
+            st.caption(
+                f"👤 Login as {st.session_state.username}"
+            )
 
         st.divider()
 
         st.subheader("Workout Plan")
 
         if not workout_started:
-            plan_exercise = st.selectbox("Exercise", options=EXERCISE_OPTIONS, key="plan_exercise")
-
+            plan_exercise = st.radio("Exercise", options=EXERCISE_OPTIONS, key="plan_exercise")
             plan_sets = st.number_input("Sets", min_value=0, max_value=50, key="plan_sets", step=1)
 
             plan_reps = st.number_input("Reps per Set", min_value=0, max_value=50, key="plan_reps", step=1)

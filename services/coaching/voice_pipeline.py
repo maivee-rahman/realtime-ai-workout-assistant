@@ -77,12 +77,27 @@ class VoicePipeline:
             if now - self.last_spoken_at < 5:
                 return None
             
-        text = self.llm.give_feedback(event, issue)
-        voice = self.tts.speak(text)
+            try:
+                text = self.llm.give_feedback(event, issue)
+                print("✅ LLM feedback:", text)
 
-        self.last_spoken_at = now
+            except Exception as e:
+                print("❌ LLM Error:", type(e).__name__)
+                st.error(f"LLM Error: {type(e).__name__}")
+                return None
 
-        return voice, text
+            try:
+                voice = self.tts.speak(text)
+                print("✅ Voice generated successfully!")
+
+            except Exception as e:
+                print("❌ TTS Error:", type(e).__name__)
+                st.warning(f"Voice generation failed: {type(e).__name__}")
+                voice = None
+
+            self.last_spoken_at = now
+
+            return voice, text
     
 
 def autoplay_audio(audio_bytes):
