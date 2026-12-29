@@ -162,7 +162,7 @@ def main():
 
     # Load environment variables
     env_path = Path(__file__).resolve().parent / ".env"
-    load_dotenv(dotenv_path=env_path)
+    load_dotenv(dotenv_path=env_path, override=True)
 
     workout_started = st.session_state.workout_started
     with st.sidebar:
