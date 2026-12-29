@@ -1,3 +1,4 @@
+import mediapipe as mp
 import streamlit as st
 import os
 import time
