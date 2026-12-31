@@ -158,52 +158,133 @@ def update_feedback(context):
 # Keep the component in one Python file. Only the static HTML is shared.
 CAMERA_HTML = r'''<!doctype html><meta charset="utf-8">
 <style>
-body{margin:0;font:15px system-ui;color:#8996a8}img{width:100%;max-height:440px;background:#111827;border-radius:10px;display:block}img[hidden]{display:none}
-button{cursor:pointer;color:white;background:#c13542;font:600 14px system-ui;padding:10px 18px;border:none;border-radius:8px;margin:9px 12px 8px 0}
+body{margin:0;font:14px system-ui;color:#8996a8}
+#stage{position:relative;max-width:100%;background:#111827;border-radius:12px;overflow:hidden}
+video,img{width:100%;display:block} [hidden]{display:none!important}
+#pose{position:absolute;inset:0;width:100%;height:100%}
+#metrics{position:absolute;bottom:8px;left:8px;padding:5px 10px;border-radius:7px;background:#081522cb;color:#7affbd;font-weight:600}
+#metrics:empty{display:none}
+button{cursor:pointer;color:white;background:#bc3141;font:600 14px system-ui;padding:10px 18px;border:0;border-radius:8px;margin:10px 12px 8px 0}
 </style>
-<img hidden alt="Processed exercise video"><video playsinline autoplay muted hidden></video>
-<button>Start camera</button><span>Camera frames go to the app server for pose analysis.</span>
+<div id="stage"><video playsinline muted autoplay hidden></video><canvas id="pose" hidden></canvas><img hidden alt="Server preview"><div id="metrics"></div></div>
+<button>Start camera</button><span>Small video samples go to the app for counting.</span>
 <script>
-const out=document.querySelector('img');const v=document.querySelector('video'), b=document.querySelector('button'), msg=document.querySelector('span'), c=document.createElement('canvas');
+const $=q=>document.querySelector(q),v=$('video'),b=$('button'),msg=$('span'),pose=$('#pose'),out=$('img');
+const c=document.createElement('canvas'),g=pose.getContext('2d');
 const send=(type,data)=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...data},location.origin);
 const report=value=>send('setComponentValue',{value,dataType:'json'});
 new ResizeObserver(()=>send('setFrameHeight',{height:document.body.offsetHeight+3})).observe(document.body);
-let stream,timer,last=0,id=0,ack=0,epoch=0;
-window.onmessage=e=>{if(e.source===parent && e.data.type==='streamlit:render') {last=Date.now();const a=e.data.args;ack=a.ack||0;
- if(stream && a.picture && a.session===epoch && out.dataset.frame!==String(ack)){
-   out.src='data:image/jpeg;base64,'+a.picture;out.hidden=false;
-   out.dataset.frame=String(ack);msg.textContent='Camera active · '+ack+' frames sent';
- }}};
-function stop(note='Camera stopped', notify=true){
- epoch++;out.hidden=true;out.removeAttribute("src");delete out.dataset.frame;clearInterval(timer);stream?.getTracks().forEach(t=>t.stop());stream=null;v.srcObject=null;v.hidden=true;
+let stream,timer,id=0,ack=0,epoch=0,worker,ready=false,busy=false,mode=true,waitTimer,lastAck;
+const links=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
+function draw(p){
+ const w=pose.width,h=pose.height;
+ g.clearRect(0,0,w,h);
+ const visible=i=>p[i] && p[i].visibility>.48;
+ g.lineCap='round';g.lineWidth=5;g.strokeStyle='#34fa56';
+ for(const [i,j] of links)if(visible(i)&&visible(j)){
+  g.beginPath();g.moveTo(w*p[i].x,h*p[i].y);g.lineTo(w*p[j].x,h*p[j].y);g.stroke();
+ }
+ g.fillStyle='#3343ff';
+ for(const i of [0,2,5,7,8,...new Set(links.flat())])if(visible(i)){
+  g.beginPath();g.arc(w*p[i].x,h*p[i].y,5,0,2*Math.PI);g.fill();
+ }
+}
+function runner(){
+ let detector;
+ onmessage=async e=>{
+  const {image,ts}=e.data;
+  try{
+   if(!image){
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FilesetResolver,PoseLandmarker}=await import(base+'/vision_bundle.mjs');
+    detector=await PoseLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(base+'/wasm'),{
+     baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',delegate:'CPU'},
+     runningMode:'VIDEO',numPoses:1,outputSegmentationMasks:false
+    });
+    postMessage({ready:true});
+   }else{
+    const r=detector.detectForVideo(image,ts);
+    postMessage({points:r.landmarks[0]||[]});
+   }
+  }catch(e){console.warn('Pose overlay:',e.message);postMessage({error:true})}
+  finally{image?.close()}
+ };
+}
+function finishWorker(){
+ clearTimeout(waitTimer);worker?.terminate();worker=null;ready=false;busy=false;draw([]);
+}
+function fallback(){
+ finishWorker();msg.textContent='Local skeleton unavailable. End workout and turn off Fast live preview.';
+}
+function launch(){
+ try{
+  const url=URL.createObjectURL(new Blob(['('+runner.toString()+')()'],{type:'text/javascript'}));
+  worker=new Worker(url);URL.revokeObjectURL(url);
+  worker.onerror=fallback;
+  worker.onmessage=({data})=>{
+   if(data.error)return fallback();
+   if(data.ready){ready=true;clearTimeout(waitTimer);msg.textContent='Live · On-device skeleton';return}
+   busy=false;draw(data.points);
+  };
+  worker.postMessage({});waitTimer=setTimeout(fallback,60000);
+ }catch(e){fallback()}
+}
+window.onmessage=e=>{
+ if(e.source!==parent||e.data.type!=='streamlit:render')return;
+ const a=e.data.args;
+ mode=a.fast;
+ if(!stream||a.session!==epoch)return;
+ if(a.ack>ack){ack=a.ack;lastAck=Date.now()}
+ $('#metrics').textContent=a.stats||'';
+ if(!mode&&a.picture&&out.dataset.frame!==String(ack)){
+  out.src='data:image/jpeg;base64,'+a.picture;out.hidden=false;
+  out.dataset.frame=String(ack);msg.textContent='Server preview';
+ }
+};
+function stop(note='Camera stopped',notify=true){
+ epoch++; clearInterval(timer);finishWorker();out.hidden=pose.hidden=v.hidden=true;
+ out.removeAttribute('src');delete out.dataset.frame;$('#metrics').textContent='';
+ stream?.getTracks().forEach(t=>t.stop());stream=null;v.srcObject=null;
  b.textContent='Start camera';b.disabled=false;msg.textContent=note;
  if(notify)report({stopped:true});
 }
 b.onclick=async()=>{
  if(stream)return stop();
- const generation=++epoch;
- b.disabled=true;
+ const gen=++epoch;b.disabled=true;
  try{
   const s=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},facingMode:'user'},audio:false});
-  if(epoch!==generation){s.getTracks().forEach(t=>t.stop());return}
-  stream=s;v.srcObject=s;v.hidden=true;await v.play();
-  if(epoch!==generation)return;
-  b.disabled=false;b.textContent='Stop camera'; msg.textContent='Waiting for processed video…';
+  if(gen!==epoch){s.getTracks().forEach(t=>t.stop());return}
+  stream=s;v.srcObject=s;v.hidden=!mode;await v.play();
+  if(gen!==epoch)return;
+  pose.width=v.videoWidth;pose.height=v.videoHeight;pose.hidden=!mode;
+  b.disabled=false;b.textContent='Stop camera';msg.textContent=mode?'Live · Loading skeleton…':'Waiting for processed video…';
   s.getVideoTracks()[0].onended=()=>stop();
-  last=Date.now();id=0;
+  id=ack=0;lastAck=Date.now();
+  if(mode)launch();
+  let lastSample=0;
   timer=setInterval(()=>{
-   if(Date.now()-last>16000)return stop('Server not responding. Restart camera.');
-   if(v.readyState<2||!v.videoWidth||id-ack>=4)return;
-   const k=Math.min(1,640/Math.max(v.videoWidth,v.videoHeight));
+   if(Date.now()-lastAck>20000)return stop('No server response. Restart camera.');
+   if(v.readyState<2||!v.videoWidth)return;
+   if(ready&&!busy){
+    busy=true;const current=worker;
+    createImageBitmap(v).then(image=>{
+     if(current!==worker){image.close();return}
+     current.postMessage({image,ts:performance.now()},[image]);
+    }).catch(()=>{if(current===worker)fallback()});
+   }
+   if(id-ack>=3||performance.now()-lastSample<115)return;
+   lastSample=performance.now();
+   const k=Math.min(1,(mode?480:640)/Math.max(v.videoWidth,v.videoHeight));
    c.width=Math.max(2,2*Math.round(v.videoWidth*k/2));c.height=Math.max(2,2*Math.round(v.videoHeight*k/2));
    c.getContext('2d').drawImage(v,0,0,c.width,c.height);
    report({session:epoch,id:++id,jpeg:c.toDataURL('image/jpeg',0.62).split(',')[1]});
-  },150);
+  },60);
  }catch(e){stop('Camera error: '+e.name)}
 };
 window.addEventListener('pagehide',()=>stop('',false));
 send('componentReady',{apiVersion:1});
 </script>
+
 '''
 
 
@@ -241,6 +322,8 @@ def process_picture(ctx, packet, exercise):
         ctx.video_processor.set_exercise(exercise)
     # Reuse the original detector and return the actual annotated frame.
     annotated = ctx.video_processor.recv(frame)
+    if st.session_state.get("fast_preview"):
+        return None
     buf = BytesIO()
     annotated.to_image().save(buf, format="JPEG", quality=76)
     return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -257,7 +340,18 @@ def compatibility_camera():
             ack=0, session=0, picture=None, error=None)
     ctx = state["_compat_camera"]
     camera, _folder = camera_component(CAMERA_HTML)
-    packet = camera(key=f"gym_{state.camera_id}", default=None, ack=ctx.ack,
+    status_keys = {
+        "Squats": ["depth_status"], "Push-ups": ["body_alignment", "hip_status"],
+        "Shoulder Press": ["extension_status", "back_arch_status"],
+        "Biceps Curls (Dumbbell)": ["swing_status", "shoulder_status"],
+        "Lunges": ["balance_status"],
+    }
+    fast = state.get("fast_preview", True)
+    parts = [f"Reps {state.reps}"]
+    if ctx.state.playing:
+        parts.extend(str(state[k]) for k in status_keys.get(state.exercise_type, [])
+                     if state.get(k) not in ("N/A", None, ""))
+    packet = camera(fast=fast, stats=" · ".join(parts) if fast else "", key=f"gym_{state.camera_id}", default=None, ack=ctx.ack,
                     session=ctx.session, picture=ctx.picture)
     if packet and packet.get("stopped"):
         ctx.state.playing = False
@@ -318,6 +412,8 @@ def main():
             local_host = st.context.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
             compat = st.checkbox("Compatibility camera", value=not local_host,
                                  help="Use Streamlit to deliver processed video. Uncheck for WebRTC.")
+            fast_view = st.checkbox("Fast live preview", value=True,
+                                    help="Draw the skeleton on this device. Turn off for the original server overlay.") if compat else False
             plan_exercise = st.radio("Exercise", options=EXERCISE_OPTIONS, key="plan_exercise")
             plan_sets = st.number_input("Sets", min_value=1, max_value=50, key="plan_sets", step=1)
 
@@ -330,6 +426,7 @@ def main():
             if start_session_button:
                 close_camera()
                 st.session_state.use_compat = compat
+                st.session_state.fast_preview = fast_view
                 st.session_state.exercise_type = plan_exercise
                 st.session_state.target_sets = int(plan_sets)
                 st.session_state.reps_per_set = int(plan_reps)
