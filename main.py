@@ -180,13 +180,13 @@ function draw(p){
  const w=pose.width,h=pose.height;
  g.clearRect(0,0,w,h);
  const visible=i=>p[i] && p[i].visibility>.48;
- g.lineCap='round';g.lineWidth=5;g.strokeStyle='#34fa56';
+ g.lineCap='round';g.lineWidth=7;g.strokeStyle='#34fa56';
  for(const [i,j] of links)if(visible(i)&&visible(j)){
   g.beginPath();g.moveTo(w*p[i].x,h*p[i].y);g.lineTo(w*p[j].x,h*p[j].y);g.stroke();
  }
  g.fillStyle='#3343ff';
  for(const i of [0,2,5,7,8,...new Set(links.flat())])if(visible(i)){
-  g.beginPath();g.arc(w*p[i].x,h*p[i].y,5,0,2*Math.PI);g.fill();
+  g.beginPath();g.arc(w*p[i].x,h*p[i].y,7,0,2*Math.PI);g.fill();
  }
 }
 function runner(){
@@ -214,7 +214,7 @@ function finishWorker(){
  clearTimeout(waitTimer);worker?.terminate();worker=null;ready=false;busy=false;draw([]);
 }
 function fallback(){
- finishWorker();msg.textContent='Local skeleton unavailable. End workout and turn off Fast live preview.';
+ finishWorker();msg.textContent='Local skeleton unavailable. Check your connection and restart the camera.';
 }
 function launch(){
  try{
@@ -409,11 +409,6 @@ def main():
         st.subheader("Workout Plan")
 
         if not workout_started:
-            local_host = st.context.headers.get("Host", "").split(":")[0] in ("localhost", "127.0.0.1")
-            compat = st.checkbox("Compatibility camera", value=not local_host,
-                                 help="Use Streamlit to deliver processed video. Uncheck for WebRTC.")
-            fast_view = st.checkbox("Fast live preview", value=True,
-                                    help="Draw the skeleton on this device. Turn off for the original server overlay.") if compat else False
             plan_exercise = st.radio("Exercise", options=EXERCISE_OPTIONS, key="plan_exercise")
             plan_sets = st.number_input("Sets", min_value=1, max_value=50, key="plan_sets", step=1)
 
@@ -425,8 +420,8 @@ def main():
 
             if start_session_button:
                 close_camera()
-                st.session_state.use_compat = compat
-                st.session_state.fast_preview = fast_view
+                st.session_state.use_compat = True
+                st.session_state.fast_preview = True
                 st.session_state.exercise_type = plan_exercise
                 st.session_state.target_sets = int(plan_sets)
                 st.session_state.reps_per_set = int(plan_reps)
